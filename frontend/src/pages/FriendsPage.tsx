@@ -17,7 +17,7 @@ function snapToValidCPP(raw: number): CardsPerPlayer {
 interface FriendsPageProps {
   initialRoomCode?: string;
   defaultName?: string;
-  onCreateRoom: (name: string, players: number, rounds: number, cardsPerPlayer: CardsPerPlayer, scoreVisible: boolean) => void;
+  onCreateRoom: (name: string, players: number, rounds: number, cardsPerPlayer: CardsPerPlayer, decksCount: 2 | 3, scoreVisible: boolean) => void;
   onJoinRoom: (name: string, roomCode: string) => void;
   onBack: () => void;
   notice?: string;
@@ -31,12 +31,12 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
   onBack,
   notice,
 }) => {
-  const [createName, setCreateName] = useState(defaultName);
-  const [joinName, setJoinName] = useState(defaultName);
+  const [displayName, setDisplayName] = useState(defaultName);
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [playersInput, setPlayersInput] = useState('4');
   const [roundsInput, setRoundsInput] = useState('10');
   const [cardsPerPlayer, setCardsPerPlayer] = useState<CardsPerPlayer>(5);
+  const [decksCount, setDecksCount] = useState<2 | 3>(2);
   const [scoreVisible, setScoreVisible] = useState(false);
   const [localNotice, setLocalNotice] = useState('');
 
@@ -48,14 +48,13 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
   useEffect(() => {
     if (defaultName) {
-      setCreateName(prev => prev || defaultName);
-      setJoinName(prev => prev || defaultName);
+      setDisplayName(prev => prev || defaultName);
     }
   }, [defaultName]);
 
   const handleCreateSubmit = () => {
     setLocalNotice('');
-    if (!createName.trim()) {
+    if (!displayName.trim()) {
       setLocalNotice('Please enter your display name.');
       return;
     }
@@ -69,7 +68,11 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
       setLocalNotice('At least 1 round is required.');
       return;
     }
-    onCreateRoom(createName.trim(), p, r, cardsPerPlayer, scoreVisible);
+    if (p * cardsPerPlayer + 20 > decksCount * 52) {
+      setLocalNotice(`The selected ${decksCount} decks are not enough for ${p} players with ${cardsPerPlayer} cards each. Choose 3 decks.`);
+      return;
+    }
+    onCreateRoom(displayName.trim(), p, r, cardsPerPlayer, decksCount, scoreVisible);
   };
 
   // Slider index → value mapping
@@ -90,23 +93,32 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
         <h2>Play with friends</h2>
       </div>
 
+      <label className="shared-display-name" htmlFor="friends-display-name">
+        Display Name
+        <input
+          id="friends-display-name"
+          name="friends-display-name"
+          type="text"
+          placeholder="Enter your name"
+          value={displayName}
+          onChange={e => setDisplayName(e.target.value)}
+        />
+      </label>
+
       <div className="room-grid">
         {/* Create Room Form */}
         <section className="simple-card">
           <h3>Create room</h3>
 
-          <label htmlFor="create-room-display-name">
-            Your Display Name
-            <input
-              id="create-room-display-name"
-              name="create-room-display-name"
-              type="text"
-              placeholder="Enter your name"
-              value={createName}
-              onChange={e => setCreateName(e.target.value)}
-            />
+          <label className="deck-select-label">
+            Number of Decks
+            <select value={decksCount} onChange={e => setDecksCount(Number(e.target.value) === 3 ? 3 : 2)}>
+              <option value={2}>2 Decks — 104 cards (Default)</option>
+              <option value={3}>3 Decks — 156 cards (Optional)</option>
+            </select>
           </label>
 
+          <div className="room-settings-row">
           <label>
             Number of Players
             <div className="counter">
@@ -145,14 +157,14 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
                 type="button"
                 onClick={() => {
                   const val = parseInt(roundsInput, 10) || 1;
-                  setRoundsInput(String(Math.max(0, val - 1)));
+                  setRoundsInput(String(Math.max(1, val - 1)));
                 }}
               >
                 −
               </button>
               <input
                 type="number"
-                min={0}
+                min={1}
                 value={roundsInput}
                 onChange={e => setRoundsInput(e.target.value)}
                 className="counter-input"
@@ -168,6 +180,7 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
               </button>
             </div>
           </label>
+          </div>
 
           {/* Cards Per Player Slider */}
           <label className="cpp-label">
@@ -221,18 +234,6 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
         <section className="simple-card">
           <h3>Join room</h3>
 
-          <label htmlFor="join-room-display-name">
-            Your Display Name
-            <input
-              id="join-room-display-name"
-              name="join-room-display-name"
-              type="text"
-              placeholder="Enter your name"
-              value={joinName}
-              onChange={e => setJoinName(e.target.value)}
-            />
-          </label>
-
           <label htmlFor="join-room-code">
             Room ID / Code
             <input
@@ -245,7 +246,7 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
             />
           </label>
 
-          <button className="cta secondary" onClick={() => onJoinRoom(joinName, roomCode)}>
+          <button className="cta secondary" onClick={() => onJoinRoom(displayName.trim(), roomCode)}>
             JOIN ROOM
           </button>
         </section>

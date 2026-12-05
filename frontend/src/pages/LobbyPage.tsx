@@ -7,6 +7,7 @@ interface LobbyPageProps {
   gameState: ClientGameState;
   onToggleReady: () => void;
   onStartGame: () => void;
+  onSetDecksCount: (decksCount: 2 | 3) => void;
   onBack: () => void;
   notice?: string;
 }
@@ -17,6 +18,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   gameState,
   onToggleReady,
   onStartGame,
+  onSetDecksCount,
   onBack,
   notice,
 }) => {
@@ -81,6 +83,21 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             <strong>ROUNDS: </strong>
             <span>{gameState.totalRounds}</span>
           </div>
+          {isHost ? (
+            <label className="lobby-deck-control">
+              <strong>DECKS:</strong>
+              <select
+                value={gameState.decksCount}
+                disabled={gameState.status !== 'WAITING_FOR_PLAYERS' && gameState.status !== 'LOBBY'}
+                onChange={e => onSetDecksCount(Number(e.target.value) === 3 ? 3 : 2)}
+              >
+                <option value={2}>2 Decks</option>
+                <option value={3}>3 Decks</option>
+              </select>
+            </label>
+          ) : (
+            <div><strong>DECKS: </strong><span>{gameState.decksCount} Decks</span></div>
+          )}
         </div>
 
         <div className="share-link-box">
@@ -141,7 +158,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </button>
           ) : (
             <button className={`cta ${isReady ? 'secondary' : ''}`} onClick={onToggleReady}>
-              {isReady ? '✓ READY (CLICK TO UNREADY)' : '⚡ TOGGLE READY'}
+              {isReady ? '✓ READY (CLICK TO UNREADY)' : '⚡ READY'}
             </button>
           )}
         </div>

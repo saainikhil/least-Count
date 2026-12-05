@@ -39,12 +39,19 @@ export const ScoreModal: React.FC<ScoreModalProps> = ({
   const isGameFinished = completedScores.length >= roundCount;
 
   const totals: Record<string, number> = {};
+  const hasCompleteScores: Record<string, boolean> = {};
   for (const p of players) {
     totals[p.id] = 0;
+    hasCompleteScores[p.id] = completedScores.length >= roundCount;
   }
   for (const round of completedScores) {
     for (const p of players) {
-      totals[p.id] = (totals[p.id] || 0) + (round[p.id] || 0);
+      const roundScore = round?.[p.id];
+      if (typeof roundScore === 'number' && Number.isFinite(roundScore)) {
+        totals[p.id] += roundScore;
+      } else {
+        hasCompleteScores[p.id] = false;
+      }
     }
   }
 
@@ -91,7 +98,7 @@ export const ScoreModal: React.FC<ScoreModalProps> = ({
                 <td className="total-label">TOTAL</td>
                 {players.map(p => (
                   <td key={p.id} className="total-score">
-                    {isGameFinished ? totals[p.id] : '—'}
+                    {isGameFinished && hasCompleteScores[p.id] ? totals[p.id] : '—'}
                   </td>
                 ))}
               </tr>

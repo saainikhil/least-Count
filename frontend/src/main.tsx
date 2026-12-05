@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, Socket } from 'socket.io-client';
 import { ClientGameState, PlayerInfo, CardsPerPlayer } from './types/game';
@@ -103,9 +103,26 @@ export function App() {
   }, []);
 
   // Settings
-  const [theme, setTheme] = useState('Green');
-  const [font, setFont] = useState('DM Sans');
-  const [cardStyle, setCardStyle] = useState('Classic');
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('lc_ui_theme');
+    const migrated = saved === 'Crimson' ? 'RedYellow' : saved;
+    return ['Classic', 'TrueBlack', 'Premium', 'RoyalBlue', 'RedYellow', 'Midnight', 'Sandstone'].includes(migrated || '')
+      ? (migrated || 'Classic')
+      : 'Classic';
+  });
+  const [font, setFont] = useState(() => {
+    const saved = localStorage.getItem('lc_ui_font');
+    return ['DM Sans', 'Inter', 'Poppins', 'Roboto', 'System'].includes(saved || '')
+      ? (saved || 'DM Sans')
+      : 'DM Sans';
+  });
+  const [cardStyle, setCardStyle] = useState(() => {
+    const saved = localStorage.getItem('lc_card_style');
+    const migrated = saved === 'RoseGold' ? 'ObsidianGold' : saved;
+    return ['Classic', 'RoyalGold', 'Vintage', 'Neon', 'ModernGeometric', 'Glossy', 'Black', 'RedYellow', 'Ocean', 'ObsidianGold', 'Forest', 'Sandstone'].includes(migrated || '')
+      ? (migrated || 'Classic')
+      : 'Classic';
+  });
   const [soundEnabled, setSoundEnabled] = useState(() => soundManager.isEnabled());
 
   useEffect(() => {
@@ -138,7 +155,10 @@ export function App() {
       const pathNoQuery = path.split('?')[0].replace(/\/+$/, '') || '/';
 
       if (pathNoQuery.startsWith('/room/') || pathNoQuery.startsWith('/game/')) {
-        // Stay on current screen (lobby/game) — the room code in the URL is cosmetic
+        const routeScreen = e.state?.screen;
+        if (routeScreen === 'lobby' || routeScreen === 'game') {
+          setScreenState(routeScreen);
+        }
         return;
       }
 
@@ -273,10 +293,17 @@ export function App() {
   }, []);
 
   // Sync settings to DOM
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.cardStyle = cardStyle;
-    document.documentElement.style.fontFamily = font === 'System' ? 'sans-serif' : font;
+    document.documentElement.dataset.uiFont = font;
+    document.documentElement.style.setProperty(
+      '--ui-font-family',
+      font === 'System' ? 'system-ui, sans-serif' : `"${font}", sans-serif`,
+    );
+    localStorage.setItem('lc_ui_theme', theme);
+    localStorage.setItem('lc_card_style', cardStyle);
+    localStorage.setItem('lc_ui_font', font);
   }, [theme, font, cardStyle]);
 
   // Clean up socket on unmount
@@ -371,7 +398,7 @@ export function App() {
 
   // ── Friends Mode Actions ──────────────────────────────────────────────────
 
-  const handleCreateRoom = (userName: string, players: number, rounds: number, cardsPerPlayer: CardsPerPlayer, scoreVisible: boolean) => {
+  const handleCreateRoom = (userName: string, players: number, rounds: number, cardsPerPlayer: CardsPerPlayer, decksCount: 2 | 3, scoreVisible: boolean) => {
     const validation = playerProfileManager.saveProfile(userName);
     if (!validation.ok) return setNotice(validation.error || 'Please enter a valid display name.');
 
@@ -385,6 +412,7 @@ export function App() {
       expectedPlayers: players,
       totalRounds: rounds,
       cardsPerPlayer,
+      decksCount,
       scoreVisible,
       playerId: identity.id,
       playerToken: identity.token,
@@ -463,6 +491,19 @@ export function App() {
     });
   };
 
+  const handleSetDecksCount = (decksCount: 2 | 3) => {
+    if (!sState || !socket) return;
+    const identity = playerProfileManager.getOrCreateIdentity();
+    socket.emit('room:set-decks', {
+      roomCode: sState.roomCode,
+      playerId: identity.id,
+      playerToken: identity.token,
+      decksCount,
+    }, (res: any) => {
+      if (res?.error) setNotice(res.error);
+    });
+  };
+
   // Setup Actions
   const handleSetupShuffle = () => {
     if (!sState || !socket) return;
@@ -525,6 +566,15 @@ export function App() {
   // ── System Bot Mode Actions ───────────────────────────────────────────────
 
   const startSystemMode = () => {
+    const savedProfile = playerProfileManager.saveProfile(profile?.name || name);
+    if (!savedProfile.ok || !savedProfile.profile) {
+      setIsFirstTimeProfile(true);
+      setShowProfileModal(true);
+      return;
+    }
+
+    setProfile(savedProfile.profile);
+    setName(savedProfile.profile.name);
     const humanId = 'human-player';
     const botId = 'system-bot';
     const engine = new GameEngine([humanId, botId], 5);
@@ -754,6 +804,7 @@ export function App() {
         gameState={sState}
         onToggleReady={handleToggleReady}
         onStartGame={handleStartGame}
+        onSetDecksCount={handleSetDecksCount}
         onBack={handleExitGame}
         notice={notice}
       />
@@ -771,8 +822,15 @@ export function App() {
         <Table
           myPlayerId={myPlayerId}
           gameState={g}
+          theme={theme}
+          font={font}
+          cardStyle={cardStyle}
+          onThemeChange={setTheme}
+          onFontChange={setFont}
+          onCardStyleChange={setCardStyle}
           totalRounds={sState.totalRounds}
           currentRound={sState.currentRound}
+          decksCount={sState.decksCount}
           roomCode={sState.roomCode}
           noticeMessage={notice}
           roomPlayers={players}
@@ -835,7 +893,11 @@ export function App() {
             <button
               className="cta"
               onClick={() => {
-                socket?.emit('game:next-round', { roomCode: sState.roomCode });
+                socket?.emit('game:next-round', {
+                  roomCode: sState.roomCode,
+                  playerId: identity.id,
+                  playerToken: identity.token,
+                });
               }}
             >
               NEXT ROUND ({sState.currentRound + 1}/{sState.totalRounds})
@@ -847,6 +909,10 @@ export function App() {
           <GameOverModal
             players={players}
             completedScores={g.completedRoundScores}
+            finalResult={g.finalResult}
+            totalRounds={sState.totalRounds}
+            isHost={isHost}
+            scoreVisible={sState.scoreVisible}
             onReturnToHome={handleExitGame}
           />
         )}
@@ -895,10 +961,17 @@ export function App() {
           gameState={clientGameStateData}
           totalRounds={engine.totalRounds}
           currentRound={engine.roundNumber}
+          decksCount={engine.decksCount}
           noticeMessage={notice}
           roomPlayers={players}
           isHost={true}
           scoreVisible={true}
+          theme={theme}
+          font={font}
+          cardStyle={cardStyle}
+          onThemeChange={setTheme}
+          onFontChange={setFont}
+          onCardStyleChange={setCardStyle}
           soundEnabled={soundEnabled}
           onSetScoreVisibility={() => {}}
           onSoundChange={enabled => soundManager.setSoundEnabled(enabled)}
@@ -943,6 +1016,10 @@ export function App() {
           <GameOverModal
             players={players}
             completedScores={engine.completedRoundScores}
+            finalResult={engine.getFinalResult()}
+            totalRounds={engine.totalRounds}
+            isHost={true}
+            scoreVisible={true}
             onReturnToHome={handleExitGame}
           />
         )}

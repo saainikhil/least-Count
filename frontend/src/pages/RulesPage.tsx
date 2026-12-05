@@ -95,7 +95,7 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onBack }) => {
             <span className="rule-badge">3</span>
             <h3>Five-Card Hand Example</h3>
           </div>
-          <p>Every player starts each round with exactly <strong>5 cards</strong> dealt to their hand.</p>
+          <p>This example uses a <strong>5-card hand</strong>. In Friends games, the host selects the number of cards for each player.</p>
           <div className="rules-hand-demo">
             <div className="rules-hand-cards">
               <Card card={cardA} />
@@ -150,7 +150,7 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onBack }) => {
             <h3>The Open Card</h3>
           </div>
           <p>
-            A single card is drawn face-up to start the <strong>Discard Pile</strong>. Players can pick the top card of the discard pile on their turn if they choose.
+            A single card is drawn face-up to start the <strong>Discard Pile</strong>. After dropping cards, a player who must pick up may choose the legal pending discard instead of drawing.
           </p>
           <div className="rules-card-demo-row">
             <div className="demo-card-item">
@@ -171,7 +171,7 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onBack }) => {
             <div className="sequence-step">
               <span className="seq-num">STEP 1</span>
               <b>🔀 SHUFFLE & DISTRIBUTE</b>
-              <small>Deals 5 cards per player from 2 standard decks (104 cards)</small>
+              <small>Deals each player's configured hand from the selected 2- or 3-deck setup</small>
             </div>
             <div className="seq-arrow">↓</div>
             <div className="sequence-step">
@@ -291,16 +291,16 @@ export const RulesPage: React.FC<RulesPageProps> = ({ onBack }) => {
 
           <div className="rules-outcome-table">
             <div className="outcome-row win">
-              <b>✓ CORRECT CALL (LOWEST HAND)</b>
-              <p>You have the lowest score. You get <strong>0 Points</strong>! Opponents receive their hand scores.</p>
+              <b>✓ CORRECT CALL (UNIQUELY LOWEST HAND)</b>
+              <p>You are the only player with the lowest score. You get <strong>0 Points</strong>! Opponents receive their hand scores.</p>
             </div>
             <div className="outcome-row penalty">
               <b>✕ WRONG CALL (PENALTY)</b>
-              <p>If an opponent has an equal or lower score, you get a <strong>50 POINT PENALTY</strong>! Opponents receive their hand scores.</p>
+              <p>If any opponent has a strictly lower score, you get a <strong>50 POINT PENALTY</strong>! Opponents receive their hand scores.</p>
             </div>
             <div className="outcome-row tie">
               <b>🤝 TIE FOR LOWEST</b>
-              <p>If another player ties your score, the round continues until a clear winner emerges.</p>
+              <p>If you tie for the lowest score, the round continues until a clear winner emerges.</p>
             </div>
           </div>
         </section>

@@ -1,6 +1,6 @@
-import { RANKS, type Rank, type Suit, type Card, type GamePhase, type SetupStage } from '../types/game.js';
+import { RANKS, type Rank, type Suit, type Card, type GamePhase, type SetupStage, type FinalGameResult, type FinalGameStanding } from '../types/game.js';
 export { RANKS };
-export type { Rank, Suit, Card, GamePhase, SetupStage };
+export type { Rank, Suit, Card, GamePhase, SetupStage, FinalGameResult, FinalGameStanding };
 
 const SUITS: Suit[] = ['spades', 'hearts', 'diamonds', 'clubs'];
 
@@ -18,8 +18,13 @@ export function scoreHand(hand: Card[], jokerRank?: Rank): number {
 export const VALID_CARDS_PER_PLAYER = [5, 7, 9, 11] as const;
 export type CardsPerPlayer = typeof VALID_CARDS_PER_PLAYER[number];
 
-export function createDecksForPlayers(playerCount: number, cardsPerPlayer = 5): Card[] {
-  const decksCount = Math.max(2, Math.ceil((playerCount * cardsPerPlayer + 20) / 52));
+export function createDecksForPlayers(playerCount: number, cardsPerPlayer = 5, configuredDecksCount?: 2 | 3): Card[] {
+  const calculatedDecks = Math.max(2, Math.ceil((playerCount * cardsPerPlayer + 20) / 52));
+  if (calculatedDecks > 3) throw new Error('This room configuration exceeds the supported three-deck maximum');
+  const decksCount: 2 | 3 = configuredDecksCount ?? (calculatedDecks as 2 | 3);
+  if (playerCount * cardsPerPlayer + 20 > decksCount * 52) {
+    throw new Error(`The selected ${decksCount} decks are not enough for this room configuration`);
+  }
   const cards: Card[] = [];
   for (let d = 1; d <= decksCount; d++) {
     for (const suit of SUITS) {
@@ -51,6 +56,73 @@ export function isValidDrop(cards: Card[]): boolean {
   return cards.every(c => c.rank === firstRank);
 }
 
+export function calculateFinalGameResult(
+  players: Array<{ id: string; name: string }>,
+  completedRoundScores: Record<string, number>[],
+  expectedRounds?: number
+): FinalGameResult {
+  if (!players || players.length === 0) {
+    throw new Error('No players provided for final score calculation');
+  }
+  if (!completedRoundScores || completedRoundScores.length === 0) {
+    throw new Error('Score data is incomplete: no completed rounds recorded');
+  }
+  if (typeof expectedRounds === 'number' && completedRoundScores.length !== expectedRounds) {
+    throw new Error(`Score data is incomplete: expected ${expectedRounds} rounds, got ${completedRoundScores.length}`);
+  }
+
+  const totals: Record<string, number> = {};
+  for (const player of players) {
+    let sum = 0;
+    for (const roundScores of completedRoundScores) {
+      if (!roundScores || !Object.prototype.hasOwnProperty.call(roundScores, player.id)) {
+        throw new Error(`Score data is incomplete for player ${player.id}`);
+      }
+      const roundScore = roundScores[player.id];
+      if (typeof roundScore !== 'number' || !Number.isFinite(roundScore)) {
+        throw new Error(`Invalid round score for player ${player.id}`);
+      }
+      sum += roundScore;
+    }
+    totals[player.id] = sum;
+  }
+
+  const orderedPlayers = [...players].sort((a, b) => totals[a.id] - totals[b.id]);
+  const lowestScore = totals[orderedPlayers[0].id];
+  const highestScore = totals[orderedPlayers[orderedPlayers.length - 1].id];
+
+  const winnerIds = orderedPlayers.filter(p => totals[p.id] === lowestScore).map(p => p.id);
+  const loserIds = lowestScore < highestScore
+    ? orderedPlayers.filter(p => totals[p.id] === highestScore).map(p => p.id)
+    : [];
+
+  let currentRank = 1;
+  const standings: FinalGameStanding[] = orderedPlayers.map((player, index) => {
+    const totalScore = totals[player.id];
+    if (index > 0 && totalScore !== totals[orderedPlayers[index - 1].id]) {
+      currentRank = index + 1;
+    }
+    return {
+      playerId: player.id,
+      name: player.name,
+      totalScore,
+      rank: currentRank,
+      isWinner: totalScore === lowestScore,
+      isLoser: lowestScore < highestScore && totalScore === highestScore,
+    };
+  });
+
+  return {
+    totals,
+    winnerIds,
+    loserIds,
+    isTie: winnerIds.length > 1,
+    lowestScore,
+    highestScore,
+    standings,
+  };
+}
+
 export class GameEngine {
   readonly players: string[];
   readonly hands = new Map<string, Card[]>();
@@ -66,6 +138,7 @@ export class GameEngine {
   roundNumber = 1;
   totalRounds = 10;
   cardsPerPlayer: CardsPerPlayer = 5;
+  decksCount: 2 | 3 = 2;
   phase: GamePhase = 'LOBBY';
   pendingPick: Card | null = null;
   completedRoundScores: Record<string, number>[] = [];
@@ -78,12 +151,14 @@ export class GameEngine {
     customJoker?: Rank,
     playerNamesMap?: Map<string, string> | Record<string, string>,
     autoStartSetup = false,
-    cardsPerPlayer: CardsPerPlayer = 5
+    cardsPerPlayer: CardsPerPlayer = 5,
+    decksCount: 2 | 3 = 2
   ) {
     if (playerIds.length < 2) throw new Error('At least 2 players required');
     this.players = [...playerIds];
     this.totalRounds = Math.max(1, totalRounds);
     this.cardsPerPlayer = VALID_CARDS_PER_PLAYER.includes(cardsPerPlayer as CardsPerPlayer) ? cardsPerPlayer : 5;
+    this.decksCount = decksCount === 3 ? 3 : 2;
     if (playerNamesMap) {
       this.setPlayerNames(playerNamesMap);
     }
@@ -149,7 +224,7 @@ export class GameEngine {
     }
 
     // Generate & shuffle decks (104+ cards for all players)
-    const deckCards = shuffleDeck(createDecksForPlayers(this.players.length, this.cardsPerPlayer));
+    const deckCards = shuffleDeck(createDecksForPlayers(this.players.length, this.cardsPerPlayer, this.decksCount));
 
     // Deal cardsPerPlayer cards to each player in exact room join order
     this.hands.clear();
@@ -394,10 +469,28 @@ export class GameEngine {
     }
     for (const roundScores of this.completedRoundScores) {
       for (const pId of this.players) {
-        totals[pId] = (totals[pId] || 0) + (roundScores[pId] || 0);
+        if (!roundScores || !Object.prototype.hasOwnProperty.call(roundScores, pId)) {
+          throw new Error(`Score data is incomplete for player ${pId}`);
+        }
+        const val = roundScores[pId];
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          throw new Error(`Invalid round score for player ${pId}`);
+        }
+        totals[pId] += val;
       }
     }
     return totals;
+  }
+
+  getFinalResult(): FinalGameResult {
+    if (this.phase !== 'GAME_COMPLETE') {
+      throw new Error('Final winner cannot be calculated before the game is complete');
+    }
+    const orderedPlayers = this.players.map(id => ({
+      id,
+      name: this.getPlayerName(id),
+    }));
+    return calculateFinalGameResult(orderedPlayers, this.completedRoundScores, this.totalRounds);
   }
 
   toSnapshot(): SystemEngineSnapshot {
@@ -416,6 +509,7 @@ export class GameEngine {
       roundNumber: this.roundNumber,
       totalRounds: this.totalRounds,
       cardsPerPlayer: this.cardsPerPlayer,
+      decksCount: this.decksCount,
       phase: this.phase,
       pendingPick: this.pendingPick,
       completedRoundScores: [...this.completedRoundScores],
@@ -439,6 +533,7 @@ export class GameEngine {
     engine.roundNumber = snapshot.roundNumber;
     engine.totalRounds = snapshot.totalRounds;
     engine.cardsPerPlayer = snapshot.cardsPerPlayer ?? 5;
+    engine.decksCount = snapshot.decksCount === 3 ? 3 : 2;
     engine.phase = snapshot.phase;
     engine.pendingPick = snapshot.pendingPick;
     engine.completedRoundScores = [...snapshot.completedRoundScores];
@@ -463,6 +558,7 @@ export interface SystemEngineSnapshot {
   roundNumber: number;
   totalRounds: number;
   cardsPerPlayer: CardsPerPlayer;
+  decksCount?: 2 | 3;
   phase: GamePhase;
   pendingPick: Card | null;
   completedRoundScores: Record<string, number>[];
