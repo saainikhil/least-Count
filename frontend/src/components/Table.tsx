@@ -1,20 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { Card as CardType, ClientGameState, PlayerPublicState, PlayerInfo } from '../types/game';
 import { Card } from './Card';
+import { StyleSettingsModal } from './StyleSettingsModal';
 import { scoreHand } from '../game/engine';
 // import { soundManager } from '../services/soundManager'; // [SOUND_FEATURE_DISABLED]
 
 interface TableProps {
   myPlayerId: string;
   gameState: NonNullable<ClientGameState['game']>;
+  theme: string;
+  font: string;
+  cardStyle: string;
+  decksCount: 2 | 3;
+  onThemeChange: (theme: string) => void;
+  onFontChange: (font: string) => void;
+  onCardStyleChange: (cardStyle: string) => void;
   totalRounds: number;
   currentRound: number;
   roomCode?: string;
   noticeMessage?: string;
+  roomPlayers?: PlayerInfo[];
   isHost?: boolean;
   scoreVisible?: boolean;
+  soundEnabled?: boolean;
   onSetScoreVisibility?: (visible: boolean) => void;
-  roomPlayers?: PlayerInfo[];
+  onSoundChange?: (enabled: boolean) => void;
   onDrop: (cardIds: string[]) => void;
   onAcquire: (kind: 'draw' | 'pick') => void;
   onLeastCount: () => void;
@@ -28,14 +38,23 @@ interface TableProps {
 export const Table: React.FC<TableProps> = ({
   myPlayerId,
   gameState,
+  theme,
+  font,
+  cardStyle,
+  decksCount,
+  onThemeChange,
+  onFontChange,
+  onCardStyleChange,
   totalRounds,
   currentRound,
   roomCode,
   noticeMessage,
+  roomPlayers,
   isHost = false,
   scoreVisible = true,
+  soundEnabled = true,
   onSetScoreVisibility,
-  roomPlayers,
+  onSoundChange,
   onDrop,
   onAcquire,
   onLeastCount,
@@ -51,6 +70,7 @@ export const Table: React.FC<TableProps> = ({
   const [showDevScore, setShowDevScore] = useState(false);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [showPlayerOrderMenu, setShowPlayerOrderMenu] = useState(false);
+  const [showStyleSettings, setShowStyleSettings] = useState(false);
   // const [soundEnabled, setSoundEnabled] = useState(false); // [SOUND_FEATURE_DISABLED]
 
   const currentPid = (myPlayerId || sessionStorage.getItem('lc_player_id') || '').trim();
@@ -299,16 +319,14 @@ export const Table: React.FC<TableProps> = ({
             {showSettingsMenu && (
               <div className="dev-settings-popover">
                 <div className="dev-settings-header">SETTINGS</div>
-                {/* [SOUND_FEATURE_DISABLED]
                 <label className="dev-setting-option">
                   <input
                     type="checkbox"
                     checked={soundEnabled}
-                    onChange={e => soundManager.setSoundEnabled(e.target.checked)}
+                    onChange={e => onSoundChange?.(e.target.checked)}
                   />
                   <span>SOUND EFFECTS: {soundEnabled ? 'ON' : 'OFF'}</span>
                 </label>
-                */}
                 <label className="dev-setting-option">
                   <input
                     type="checkbox"
@@ -316,6 +334,7 @@ export const Table: React.FC<TableProps> = ({
                     onChange={e => setShowDevScore(e.target.checked)}
                   />
                   <span>SHOW CURRENT SCORE</span>
+                </label>
                 {isHost && onSetScoreVisibility && (
                   <label className="dev-setting-option">
                     <input
@@ -326,7 +345,6 @@ export const Table: React.FC<TableProps> = ({
                     <span>SHOW SCORES TO PLAYERS</span>
                   </label>
                 )}
-                </label>
                 {onExit && (
                   <div className="settings-exit-wrapper">
                     <button className="exit-button-red" onClick={onExit}>
@@ -337,11 +355,33 @@ export const Table: React.FC<TableProps> = ({
               </div>
             )}
           </div>
+          <button
+            type="button"
+            className="score-button style-settings-toggle"
+            onClick={() => setShowStyleSettings(true)}
+            aria-label="Style Settings"
+            title="Style Settings"
+          >
+            <span aria-hidden="true">🎨</span>
+            <span className="style-settings-label">STYLE SETTINGS</span>
+          </button>
           <button className="score-button" onClick={onShowScores}>
             📊 SHOW SCORES
           </button>
         </div>
       </header>
+
+      {showStyleSettings && (
+        <StyleSettingsModal
+          theme={theme}
+          font={font}
+          cardStyle={cardStyle}
+          onThemeChange={onThemeChange}
+          onFontChange={onFontChange}
+          onCardStyleChange={onCardStyleChange}
+          onClose={() => setShowStyleSettings(false)}
+        />
+      )}
 
       {/* Main Felt Play Area */}
       <section className={`felt ${gameState.opponents.length > 1 ? 'radial-felt' : ''}`}>
@@ -391,14 +431,18 @@ export const Table: React.FC<TableProps> = ({
                   <div className="deck-visual offset">
                     <Card isBack />
                   </div>
-                  <div className="deck-caption">TWO STANDARD DECKS (104 CARDS)</div>
+                  <div className="deck-caption">
+                    {decksCount} STANDARD DECKS ({decksCount * 52} CARDS)
+                  </div>
                 </div>
 
                 {gameState.setupStage === 'SETUP_SHUFFLE' && (
                   <div className="setup-step-box">
                     <div className="step-badge">STEP 1 OF 3</div>
                     <h3>SHUFFLE & DISTRIBUTE</h3>
-                    <p>Deal 5 cards to each player from two standard decks (104 cards).</p>
+                    <p>
+                      Deal cards to each player from {decksCount} standard decks ({decksCount * 52} cards).
+                    </p>
                     {isSetupActor ? (
                       <button className="cta setup-action-btn" onClick={onSetupShuffle}>
                         🔀 SHUFFLE AND DISTRIBUTE

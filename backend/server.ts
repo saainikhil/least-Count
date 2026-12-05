@@ -1,5 +1,6 @@
 import express from 'express';
 import { createServer } from 'node:http';
+import { randomBytes, randomInt } from 'node:crypto';
 import { Server } from 'socket.io';
 import { GameEngine, VALID_CARDS_PER_PLAYER, type CardsPerPlayer } from './src/game/engine.js';
 import { PlayerInfo, ClientGameState } from './src/types/game.js';
@@ -10,6 +11,7 @@ export interface Room {
   expectedPlayers: number;
   totalRounds: number;
   cardsPerPlayer: CardsPerPlayer;
+  decksCount: 2 | 3;
   scoreVisible: boolean;
   players: Map<string, PlayerInfo>;
   game?: GameEngine;
@@ -19,10 +21,13 @@ export const rooms = new Map<string, Room>();
 
 export function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = 'LC-';
-  for (let i = 0; i < 5; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
+  let code = '';
+  do {
+    code = 'LC-';
+    for (let i = 0; i < 5; i++) {
+      code += chars.charAt(randomInt(chars.length));
+    }
+  } while (rooms.has(code));
   return code;
 }
 
@@ -64,16 +69,32 @@ export interface StoredProfile {
 
 export const playerProfiles = new Map<string, StoredProfile>();
 
+function hasValidPlayerToken(player: PlayerInfo, candidate?: string): boolean {
+  const token = candidate?.trim();
+  return Boolean(player.token && token && player.token === token);
+}
+
 // Produce sanitized, server-authoritative state for a given viewing player
 export function getSanitizedGameState(room: Room, viewerId: string): ClientGameState {
-  const playersList: PlayerInfo[] = Array.from(room.players.values()).map(p => ({
-    id: p.id,
-    socketId: p.socketId,
-    name: p.name,
-    ready: p.ready,
-    connected: p.connected !== false,
-  }));
   const g = room.game;
+  const playersList: PlayerInfo[] = g
+    ? g.players.map(pId => {
+        const roomPlayer = room.players.get(pId);
+        return {
+          id: pId,
+          socketId: roomPlayer?.socketId,
+          name: roomPlayer?.name || g.getPlayerName(pId),
+          ready: roomPlayer?.ready ?? true,
+          connected: roomPlayer ? roomPlayer.connected !== false : false,
+        };
+      })
+    : Array.from(room.players.values()).map(p => ({
+        id: p.id,
+        socketId: p.socketId,
+        name: p.name,
+        ready: p.ready,
+        connected: p.connected !== false,
+      }));
 
   let status: ClientGameState['status'] = 'WAITING_FOR_PLAYERS';
   if (g) {
@@ -100,10 +121,19 @@ export function getSanitizedGameState(room: Room, viewerId: string): ClientGameS
 
     let formattedNotice = g.roundNotice;
     if (formattedNotice) {
-      for (const p of room.players.values()) {
+      for (const p of playersList) {
         if (p.id && p.name && formattedNotice.includes(p.id)) {
           formattedNotice = formattedNotice.split(p.id).join(p.name);
         }
+      }
+    }
+
+    let finalResult = undefined;
+    if (canSeeScores && g.phase === 'GAME_COMPLETE') {
+      try {
+        finalResult = g.getFinalResult();
+      } catch {
+        finalResult = undefined;
       }
     }
 
@@ -120,8 +150,9 @@ export function getSanitizedGameState(room: Room, viewerId: string): ClientGameS
       drawPileCount: g.drawPile.length,
       myHand,
       opponents,
-      // Only send completed scores if host OR score visibility is enabled
+      // Only send completed scores and final result if host OR score visibility is enabled
       completedRoundScores: canSeeScores ? g.completedRoundScores : [],
+      finalResult,
       roundNotice: formattedNotice,
     };
   }
@@ -132,6 +163,7 @@ export function getSanitizedGameState(room: Room, viewerId: string): ClientGameS
     expectedPlayers: room.expectedPlayers,
     totalRounds: room.totalRounds,
     cardsPerPlayer: room.cardsPerPlayer,
+    decksCount: room.decksCount,
     scoreVisible: room.scoreVisible,
     currentRound: g ? g.roundNumber : 1,
     status,
@@ -184,21 +216,27 @@ export function getPlayerAndRoom(
     const room = rooms.get(code);
     if (room && room.players.has(playerId)) {
       const player = room.players.get(playerId)!;
-      if (!player.token || !playerToken || player.token === playerToken) {
-        player.socketId = socket.id;
-        player.connected = true;
-        if ((player as any).disconnectTimeout) {
-          clearTimeout((player as any).disconnectTimeout);
-          delete (player as any).disconnectTimeout;
-        }
-        return { room, player };
+      if (!hasValidPlayerToken(player, playerToken)) {
+        return {};
       }
+      player.socketId = socket.id;
+      player.connected = true;
+      if ((player as any).disconnectTimeout) {
+        clearTimeout((player as any).disconnectTimeout);
+        delete (player as any).disconnectTimeout;
+      }
+      return { room, player };
     }
   }
   return {};
 }
 
+const ROOM_CODE_JOIN_ATTEMPT_LIMIT = 10;
+const ROOM_CODE_JOIN_ATTEMPT_WINDOW_MS = 60_000;
+
 io.on('connection', socket => {
+  const failedRoomCodeAttempts: number[] = [];
+
   // Profile update event
   socket.on('profile:update', (data: { playerId: string; playerToken: string; name: string }, cb: any) => {
     const name = (data?.name || '').trim();
@@ -238,7 +276,7 @@ io.on('connection', socket => {
     ack(cb, undefined, { name });
   });
 
-  socket.on('room:create', (data: { name: string; expectedPlayers: number; totalRounds: number; cardsPerPlayer?: number; scoreVisible?: boolean; playerId?: string; playerToken?: string }, cb: any) => {
+  socket.on('room:create', (data: { name: string; expectedPlayers: number; totalRounds: number; cardsPerPlayer?: number; decksCount?: number; scoreVisible?: boolean; playerId?: string; playerToken?: string }, cb: any) => {
     const name = (data.name || '').trim();
     if (!name || name.length < 2 || name.length > 20) {
       return ack(cb, 'Please enter a valid display name (2-20 characters).');
@@ -258,14 +296,18 @@ io.on('connection', socket => {
     const cardsPerPlayer: CardsPerPlayer = (VALID_CARDS_PER_PLAYER as readonly number[]).includes(rawCpp)
       ? (rawCpp as CardsPerPlayer)
       : 5;
+    const decksCount: 2 | 3 = Number(data.decksCount) === 3 ? 3 : 2;
+    if (rawPlayers * cardsPerPlayer + 20 > decksCount * 52) {
+      return ack(cb, `The selected ${decksCount} decks are not enough for ${rawPlayers} players with ${cardsPerPlayer} cards each.`);
+    }
 
     const scoreVisible = data.scoreVisible === true ? true : false;
 
     const expectedPlayers = Math.max(2, rawPlayers);
     const totalRounds = Math.max(1, rawRounds);
     const code = generateRoomCode();
-    const playerId = (data.playerId || '').trim() || (`p_${Math.random().toString(36).substring(2, 9)}_${Date.now().toString(36)}`);
-    const playerToken = (data.playerToken || '').trim() || (`tok_${Math.random().toString(36).substring(2, 12)}_${Date.now().toString(36)}`);
+    const playerId = (data.playerId || '').trim() || `p_${randomBytes(16).toString('hex')}`;
+    const playerToken = (data.playerToken || '').trim() || `tok_${randomBytes(32).toString('hex')}`;
 
     playerProfiles.set(playerId, { id: playerId, token: playerToken, name, updatedAt: Date.now() });
 
@@ -284,6 +326,7 @@ io.on('connection', socket => {
       expectedPlayers,
       totalRounds,
       cardsPerPlayer,
+      decksCount,
       scoreVisible,
       players: new Map([[playerId, player]]),
     };
@@ -303,7 +346,20 @@ io.on('connection', socket => {
     const code = String(data.roomCode || '').toUpperCase().trim();
     const room = rooms.get(code);
 
-    if (!room) return ack(cb, 'Room not found. Check the room code.');
+    if (!room) {
+      const now = Date.now();
+      while (
+        failedRoomCodeAttempts.length > 0 &&
+        failedRoomCodeAttempts[0] <= now - ROOM_CODE_JOIN_ATTEMPT_WINDOW_MS
+      ) {
+        failedRoomCodeAttempts.shift();
+      }
+      if (failedRoomCodeAttempts.length >= ROOM_CODE_JOIN_ATTEMPT_LIMIT) {
+        return ack(cb, 'Too many invalid room-code attempts. Please wait before trying again.');
+      }
+      failedRoomCodeAttempts.push(now);
+      return ack(cb, 'Room not found. Check the room code.');
+    }
 
     const playerId = (data.playerId || '').trim();
     const playerToken = (data.playerToken || '').trim();
@@ -311,12 +367,8 @@ io.on('connection', socket => {
     // 1. Try matching by stable playerId (reconnection or returning player)
     if (playerId && room.players.has(playerId)) {
       const existing = room.players.get(playerId)!;
-      // Security check: validate player token if set
-      if (existing.token && playerToken && existing.token !== playerToken) {
-        return ack(cb, 'Unauthorized: Invalid player token for this seat.');
-      }
-      if (!existing.token && playerToken) {
-        existing.token = playerToken;
+      if (!hasValidPlayerToken(existing, playerToken)) {
+        return ack(cb, 'Unauthorized: Invalid or missing player token for this seat.');
       }
       existing.socketId = socket.id;
       existing.connected = true;
@@ -341,8 +393,8 @@ io.on('connection', socket => {
       return ack(cb, 'Room is full.');
     }
 
-    const finalPlayerId = playerId || `p_${Math.random().toString(36).substring(2, 9)}_${Date.now().toString(36)}`;
-    const finalToken = playerToken || `tok_${Math.random().toString(36).substring(2, 12)}_${Date.now().toString(36)}`;
+    const finalPlayerId = playerId || `p_${randomBytes(16).toString('hex')}`;
+    const finalToken = playerToken || `tok_${randomBytes(32).toString('hex')}`;
 
     playerProfiles.set(finalPlayerId, { id: finalPlayerId, token: finalToken, name, updatedAt: Date.now() });
 
@@ -375,12 +427,8 @@ io.on('connection', socket => {
 
     const player = room.players.get(playerId)!;
 
-    // Security check: validate token
-    if (player.token && playerToken && player.token !== playerToken) {
-      return ack(cb, 'Unauthorized: Invalid player token.');
-    }
-    if (!player.token && playerToken) {
-      player.token = playerToken;
+    if (!hasValidPlayerToken(player, playerToken)) {
+      return ack(cb, 'Unauthorized: Invalid or missing player token.');
     }
 
     // Cancel pending disconnect grace period removal
@@ -410,15 +458,31 @@ io.on('connection', socket => {
         clearTimeout((player as any).disconnectTimeout);
         delete (player as any).disconnectTimeout;
       }
-      room.players.delete(player.id);
-      if (room.players.size === 0) {
-        rooms.delete(room.code);
-      } else {
-        if (room.hostId === player.id) {
-          const nextHost = Array.from(room.players.values()).find(p => p.connected !== false) || Array.from(room.players.values())[0];
-          if (nextHost) room.hostId = nextHost.id;
+
+      if (room.game) {
+        // Keep seated player record during/after a game so scores and standings remain intact
+        player.connected = false;
+        player.socketId = undefined;
+        const connectedPlayers = Array.from(room.players.values()).filter(p => p.connected !== false);
+        if (connectedPlayers.length === 0) {
+          rooms.delete(room.code);
+        } else {
+          if (room.hostId === player.id) {
+            room.hostId = connectedPlayers[0].id;
+          }
+          broadcastRoomState(room);
         }
-        broadcastRoomState(room);
+      } else {
+        room.players.delete(player.id);
+        if (room.players.size === 0) {
+          rooms.delete(room.code);
+        } else {
+          if (room.hostId === player.id) {
+            const nextHost = Array.from(room.players.values()).find(p => p.connected !== false) || Array.from(room.players.values())[0];
+            if (nextHost) room.hostId = nextHost.id;
+          }
+          broadcastRoomState(room);
+        }
       }
     }
     ack(cb);
@@ -454,7 +518,7 @@ io.on('connection', socket => {
     for (const p of room.players.values()) {
       playerNamesMap.set(p.id, p.name);
     }
-    room.game = new GameEngine(playerIds, room.totalRounds, undefined, playerNamesMap, false, room.cardsPerPlayer);
+    room.game = new GameEngine(playerIds, room.totalRounds, undefined, playerNamesMap, false, room.cardsPerPlayer, room.decksCount);
 
     ack(cb);
     broadcastRoomState(room);
@@ -539,18 +603,37 @@ io.on('connection', socket => {
   });
 
   socket.on('game:next-round', (data: { roomCode: string; playerId?: string; playerToken?: string }, cb: any) => {
-    const { room } = getPlayerAndRoom(socket, data?.roomCode, data?.playerId, data?.playerToken);
-    if (!room || !room.game) return ack(cb, 'Game has not started.');
+    const { room, player } = getPlayerAndRoom(socket, data?.roomCode, data?.playerId, data?.playerToken);
+    if (!room || !room.game || !player) return ack(cb, 'Game has not started.');
 
     try {
-      if (room.game.phase === 'ROUND_COMPLETE') {
+      if (room.game.phase === 'ROUND_COMPLETE' && room.game.roundNumber < room.totalRounds) {
         room.game.startRound(room.game.roundNumber + 1);
         ack(cb);
         broadcastRoomState(room);
+      } else {
+        ack(cb);
       }
     } catch (err) {
       ack(cb, (err as Error).message);
     }
+  });
+
+  // HOST-ONLY: Configure the number of decks before the game starts
+  socket.on('room:set-decks', (data: { roomCode: string; playerId?: string; playerToken?: string; decksCount: number }, cb: any) => {
+    const { room, player } = getPlayerAndRoom(socket, data?.roomCode, data?.playerId, data?.playerToken);
+    if (!room || !player) return ack(cb, 'Room not found or not authorized.');
+    if (player.id !== room.hostId) return ack(cb, 'Only the room host can change the deck count.');
+    if (room.game) return ack(cb, 'Deck count is locked after the game starts.');
+
+    const decksCount: 2 | 3 = Number(data.decksCount) === 3 ? 3 : 2;
+    if (room.expectedPlayers * room.cardsPerPlayer + 20 > decksCount * 52) {
+      return ack(cb, `The selected ${decksCount} decks are not enough for ${room.expectedPlayers} players with ${room.cardsPerPlayer} cards each.`);
+    }
+
+    room.decksCount = decksCount;
+    ack(cb, undefined, { decksCount });
+    broadcastRoomState(room);
   });
 
   // HOST-ONLY: Set score visibility for a room
@@ -581,18 +664,28 @@ io.on('connection', socket => {
       // Configurable disconnect grace period: 60 seconds
       (player as any).disconnectTimeout = setTimeout(() => {
         if (player.connected === false) {
-          room.players.delete(player.id);
           delete (player as any).disconnectTimeout;
 
-          const remainingPlayers = Array.from(room.players.values());
-          if (remainingPlayers.length === 0) {
-            rooms.delete(room.code);
-          } else {
-            if (room.hostId === player.id) {
-              const nextHost = remainingPlayers.find(p => p.connected !== false) || remainingPlayers[0];
-              if (nextHost) room.hostId = nextHost.id;
+          if (room.game) {
+            // Preserve seated game players so scores and winner calculation stay complete
+            const connectedPlayers = Array.from(room.players.values()).filter(p => p.connected !== false);
+            if (connectedPlayers.length === 0) {
+              rooms.delete(room.code);
+            } else {
+              broadcastRoomState(room);
             }
-            broadcastRoomState(room);
+          } else {
+            room.players.delete(player.id);
+            const remainingPlayers = Array.from(room.players.values());
+            if (remainingPlayers.length === 0) {
+              rooms.delete(room.code);
+            } else {
+              if (room.hostId === player.id) {
+                const nextHost = remainingPlayers.find(p => p.connected !== false) || remainingPlayers[0];
+                if (nextHost) room.hostId = nextHost.id;
+              }
+              broadcastRoomState(room);
+            }
           }
         }
       }, 60000);

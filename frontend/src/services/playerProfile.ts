@@ -38,11 +38,21 @@ export function validateDisplayName(rawName: string): { valid: boolean; error?: 
 }
 
 function generateStableId(): string {
-  return `p_${Math.random().toString(36).substring(2, 9)}_${Date.now().toString(36)}`;
+  return `p_${generateRandomHex(16)}`;
 }
 
 function generateSecureToken(): string {
-  return `tok_${Math.random().toString(36).substring(2, 12)}_${Date.now().toString(36)}`;
+  return `tok_${generateRandomHex(32)}`;
+}
+
+function generateRandomHex(byteLength: number): string {
+  const cryptoApi = globalThis.crypto;
+  if (!cryptoApi?.getRandomValues) {
+    throw new Error('Secure random generation is unavailable in this browser.');
+  }
+
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(byteLength));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 class PlayerProfileManager {

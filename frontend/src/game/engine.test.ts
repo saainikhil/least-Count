@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GameEngine, getCardValue, scoreHand } from './engine';
+import { GameEngine, getCardValue, scoreHand, createDecksForPlayers } from './engine';
 
 describe('Frontend Core Engine Exports', () => {
   it('correctly scores cards and hands in frontend', () => {
@@ -11,5 +11,10 @@ describe('Frontend Core Engine Exports', () => {
     const engine = new GameEngine(['Player', 'System Bot'], 5, 'J');
     expect(engine.players).toEqual(['Player', 'System Bot']);
     expect(engine.jokerRank).toBe('J');
+  });
+
+  it('supports exactly two or three deck configurations', () => {
+    expect(createDecksForPlayers(4, 5, 2)).toHaveLength(104);
+    expect(createDecksForPlayers(8, 11, 3)).toHaveLength(156);
   });
 });

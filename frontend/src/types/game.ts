@@ -42,12 +42,32 @@ export type SetupStage =
 
 export type CardsPerPlayer = 5 | 7 | 9 | 11;
 
+export interface FinalGameStanding {
+  playerId: string;
+  name: string;
+  totalScore: number;
+  rank: number;
+  isWinner: boolean;
+  isLoser: boolean;
+}
+
+export interface FinalGameResult {
+  totals: Record<string, number>;
+  winnerIds: string[];
+  loserIds: string[];
+  isTie: boolean;
+  lowestScore: number;
+  highestScore: number;
+  standings: FinalGameStanding[];
+}
+
 export interface ClientGameState {
   roomCode: string;
   hostId: string;
   expectedPlayers: number;
   totalRounds: number;
   cardsPerPlayer: CardsPerPlayer;
+  decksCount: 2 | 3;
   currentRound: number;
   scoreVisible: boolean;
   status: 'WAITING_FOR_PLAYERS' | 'LOBBY' | 'IN_GAME' | 'FINISHED';
@@ -67,6 +87,7 @@ export interface ClientGameState {
     myHand: Card[];
     opponents: PlayerPublicState[];
     completedRoundScores: Record<string, number>[];
+    finalResult?: FinalGameResult;
     roundNotice?: string;
   };
 }

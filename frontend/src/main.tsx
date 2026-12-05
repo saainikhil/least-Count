@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import { io, Socket } from 'socket.io-client';
 import { ClientGameState, PlayerInfo, CardsPerPlayer } from './types/game';
@@ -15,12 +15,12 @@ import { Table } from './components/Table';
 import { ScoreModal } from './components/ScoreModal';
 import { GameOverModal } from './components/GameOverModal';
 import { ProfileModal } from './components/ProfileModal';
-// [SOUND_FEATURE_DISABLED]
-// import { soundManager } from './services/soundManager';
-// import { useGameSounds } from './hooks/useGameSounds';
+import { soundManager } from './services/soundManager';
 import { playerProfileManager, PlayerProfile } from './services/playerProfile';
 
 import './styles/styles.css';
+
+// ─── URL Navigation helpers ───────────────────────────────────────────────────
 
 type ScreenKey = 'home' | 'friends' | 'lobby' | 'game' | 'system' | 'settings' | 'rules' | 'about';
 
@@ -103,11 +103,31 @@ export function App() {
   }, []);
 
   // Settings
-  const [theme, setTheme] = useState('Green');
-  const [font, setFont] = useState('DM Sans');
-  const [cardStyle, setCardStyle] = useState('Classic');
-  // [SOUND_FEATURE_DISABLED] Sound settings disabled for current release
-  // const [soundEnabled, setSoundEnabled] = useState(false);
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('lc_ui_theme');
+    const migrated = saved === 'Crimson' ? 'RedYellow' : saved;
+    return ['Classic', 'TrueBlack', 'Premium', 'RoyalBlue', 'RedYellow', 'Midnight', 'Sandstone'].includes(migrated || '')
+      ? (migrated || 'Classic')
+      : 'Classic';
+  });
+  const [font, setFont] = useState(() => {
+    const saved = localStorage.getItem('lc_ui_font');
+    return ['DM Sans', 'Inter', 'Poppins', 'Roboto', 'System'].includes(saved || '')
+      ? (saved || 'DM Sans')
+      : 'DM Sans';
+  });
+  const [cardStyle, setCardStyle] = useState(() => {
+    const saved = localStorage.getItem('lc_card_style');
+    const migrated = saved === 'RoseGold' ? 'ObsidianGold' : saved;
+    return ['Classic', 'RoyalGold', 'Vintage', 'Neon', 'ModernGeometric', 'Glossy', 'Black', 'RedYellow', 'Ocean', 'ObsidianGold', 'Forest', 'Sandstone'].includes(migrated || '')
+      ? (migrated || 'Classic')
+      : 'Classic';
+  });
+  const [soundEnabled, setSoundEnabled] = useState(() => soundManager.isEnabled());
+
+  useEffect(() => {
+    return soundManager.subscribe(enabled => setSoundEnabled(enabled));
+  }, []);
 
   // Socket & Room State
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -135,7 +155,10 @@ export function App() {
       const pathNoQuery = path.split('?')[0].replace(/\/+$/, '') || '/';
 
       if (pathNoQuery.startsWith('/room/') || pathNoQuery.startsWith('/game/')) {
-        // Stay on current screen (lobby/game) — the room code in the URL is cosmetic
+        const routeScreen = e.state?.screen;
+        if (routeScreen === 'lobby' || routeScreen === 'game') {
+          setScreenState(routeScreen);
+        }
         return;
       }
 
@@ -159,12 +182,12 @@ export function App() {
     if (currentProfile?.name) {
       setName(currentProfile.name);
     }
+
     // Set initial URL if on root
     const currentPath = window.location.pathname;
     if (currentPath === '/' || currentPath === '') {
       window.history.replaceState({ screen: 'home' }, '', '/home');
     }
-
 
     // 1. Session restoration for System (Single-Player) Mode
     const savedMode = sessionStorage.getItem('lc_mode');
@@ -258,6 +281,7 @@ export function App() {
     if (!currentProfile) {
       setIsFirstTimeProfile(true);
       setShowProfileModal(true);
+    }
 
     // Set URL to match the initial screen
     const screenFromPath = getScreenForPath(currentPath);
@@ -266,14 +290,20 @@ export function App() {
     } else {
       replaceRoute('home');
     }
-    }
   }, []);
 
   // Sync settings to DOM
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.cardStyle = cardStyle;
-    document.documentElement.style.fontFamily = font === 'System' ? 'sans-serif' : font;
+    document.documentElement.dataset.uiFont = font;
+    document.documentElement.style.setProperty(
+      '--ui-font-family',
+      font === 'System' ? 'system-ui, sans-serif' : `"${font}", sans-serif`,
+    );
+    localStorage.setItem('lc_ui_theme', theme);
+    localStorage.setItem('lc_card_style', cardStyle);
+    localStorage.setItem('lc_ui_font', font);
   }, [theme, font, cardStyle]);
 
   // Clean up socket on unmount
@@ -368,7 +398,7 @@ export function App() {
 
   // ── Friends Mode Actions ──────────────────────────────────────────────────
 
-  const handleCreateRoom = (userName: string, players: number, rounds: number, cardsPerPlayer: CardsPerPlayer, scoreVisible: boolean) => {
+  const handleCreateRoom = (userName: string, players: number, rounds: number, cardsPerPlayer: CardsPerPlayer, decksCount: 2 | 3, scoreVisible: boolean) => {
     const validation = playerProfileManager.saveProfile(userName);
     if (!validation.ok) return setNotice(validation.error || 'Please enter a valid display name.');
 
@@ -380,9 +410,10 @@ export function App() {
     s.emit('room:create', {
       name: validation.profile!.name,
       expectedPlayers: players,
-      cardsPerPlayer,
-      scoreVisible,
       totalRounds: rounds,
+      cardsPerPlayer,
+      decksCount,
+      scoreVisible,
       playerId: identity.id,
       playerToken: identity.token,
     }, (res: any) => {
@@ -446,6 +477,7 @@ export function App() {
       if (res?.error) setNotice(res.error);
     });
   };
+
   const handleSetScoreVisibility = (visible: boolean) => {
     if (!sState || !socket) return;
     const identity = playerProfileManager.getOrCreateIdentity();
@@ -459,6 +491,18 @@ export function App() {
     });
   };
 
+  const handleSetDecksCount = (decksCount: 2 | 3) => {
+    if (!sState || !socket) return;
+    const identity = playerProfileManager.getOrCreateIdentity();
+    socket.emit('room:set-decks', {
+      roomCode: sState.roomCode,
+      playerId: identity.id,
+      playerToken: identity.token,
+      decksCount,
+    }, (res: any) => {
+      if (res?.error) setNotice(res.error);
+    });
+  };
 
   // Setup Actions
   const handleSetupShuffle = () => {
@@ -471,8 +515,6 @@ export function App() {
     }, (res: any) => {
       if (res?.error) {
         setNotice(res.error);
-      } else {
-        // soundManager.playShuffle(); // [SOUND_FEATURE_DISABLED]
       }
     });
   };
@@ -521,8 +563,18 @@ export function App() {
     setScreen('home', undefined, true);
   };
 
-  // System Bot Mode Actions
+  // ── System Bot Mode Actions ───────────────────────────────────────────────
+
   const startSystemMode = () => {
+    const savedProfile = playerProfileManager.saveProfile(profile?.name || name);
+    if (!savedProfile.ok || !savedProfile.profile) {
+      setIsFirstTimeProfile(true);
+      setShowProfileModal(true);
+      return;
+    }
+
+    setProfile(savedProfile.profile);
+    setName(savedProfile.profile.name);
     const humanId = 'human-player';
     const botId = 'system-bot';
     const engine = new GameEngine([humanId, botId], 5);
@@ -545,7 +597,6 @@ export function App() {
         setTimeout(() => {
           if (engine.setupStage === 'SETUP_SHUFFLE') {
             engine.shuffleAndDistribute('system-bot');
-            // soundManager.playShuffle(); // [SOUND_FEATURE_DISABLED]
           } else if (engine.setupStage === 'SETUP_OPEN_CARD') {
             engine.pickOpenCard('system-bot');
           } else if (engine.setupStage === 'SETUP_JOKER_CARD') {
@@ -577,7 +628,6 @@ export function App() {
     if (!engine) return;
     try {
       engine.shuffleAndDistribute('human-player');
-      // soundManager.playShuffle(); // [SOUND_FEATURE_DISABLED]
       setSystemStateTick(t => t + 1);
     } catch (err) {
       setNotice((err as Error).message);
@@ -612,7 +662,6 @@ export function App() {
     if (!engine) return;
     try {
       engine.drop('human-player', cardIds);
-      // soundManager.playCardDrop(false); // [SOUND_FEATURE_DISABLED]
       setNotice('');
       setSystemStateTick(t => t + 1);
     } catch (err) {
@@ -624,12 +673,7 @@ export function App() {
     const engine = systemEngineRef.current;
     if (!engine) return;
     try {
-      const willRecycle = kind === 'draw' && engine.drawPile.length === 0 && engine.discardPile.length > 1;
       engine.acquire('human-player', kind);
-      // [SOUND_FEATURE_DISABLED]
-      // if (willRecycle) soundManager.playShuffle();
-      // if (kind === 'draw') soundManager.playCardDraw(false);
-      // else soundManager.playCardPick(false);
       setNotice('');
       setSystemStateTick(t => t + 1);
     } catch (err) {
@@ -674,42 +718,8 @@ export function App() {
     }
   };
 
-  // Construct active game state for engine sound tracking & Table rendering
-  const systemEngine = systemEngineRef.current;
-  const systemClientGameState = (screen === 'system' && systemEngine) ? {
-    setupStage: systemEngine.setupStage,
-    setupActorId: systemEngine.setupActorId,
-    phase: systemEngine.phase,
-    activePlayerId: systemEngine.activePlayerId,
-    startingPlayerId: systemEngine.startingPlayerId,
-    jokerRank: systemEngine.jokerRank,
-    openCard: systemEngine.openCard,
-    discardTop: systemEngine.discardPile.at(-1),
-    discardPile: systemEngine.discardPile,
-    drawPileCount: systemEngine.drawPile.length,
-    myHand: systemEngine.hands.get('human-player') || [],
-    opponents: [
-      {
-        id: 'system-bot',
-        name: 'System Bot',
-        cardCount: (systemEngine.hands.get('system-bot') || []).length,
-      },
-    ],
-    completedRoundScores: systemEngine.completedRoundScores,
-    roundNotice: systemEngine.roundNotice,
-  } : undefined;
+  // ── Render ────────────────────────────────────────────────────────────────
 
-  const activeGameState = screen === 'game' ? sState?.game : systemClientGameState;
-  const activeCurrentRound = screen === 'game' ? (sState?.currentRound || 1) : (systemEngine?.roundNumber || 1);
-  // [SOUND_FEATURE_DISABLED]
-  // const soundPlayerId = screen === 'system' ? 'human-player' : myPlayerId;
-  // useGameSounds({
-  //   myPlayerId: soundPlayerId,
-  //   gameState: activeGameState,
-  //   currentRound: activeCurrentRound,
-  // });
-
-  // Render Page Views
   if (screen === 'home') {
     return (
       <>
@@ -752,11 +762,11 @@ export function App() {
         theme={theme}
         font={font}
         cardStyle={cardStyle}
-        // soundEnabled={soundEnabled} // [SOUND_FEATURE_DISABLED]
+        soundEnabled={soundEnabled}
         onThemeChange={setTheme}
         onFontChange={setFont}
         onCardStyleChange={setCardStyle}
-        // onSoundChange={enabled => soundManager.setSoundEnabled(enabled)} // [SOUND_FEATURE_DISABLED]
+        onSoundChange={enabled => soundManager.setSoundEnabled(enabled)}
         onBack={() => setScreen('home')}
       />
     );
@@ -794,6 +804,7 @@ export function App() {
         gameState={sState}
         onToggleReady={handleToggleReady}
         onStartGame={handleStartGame}
+        onSetDecksCount={handleSetDecksCount}
         onBack={handleExitGame}
         notice={notice}
       />
@@ -803,22 +814,31 @@ export function App() {
   // Multiplayer Game Screen
   if (screen === 'game' && sState && sState.game) {
     const g = sState.game;
-    const isHost = myPlayerId === sState.hostId;
     const players: PlayerInfo[] = sState.players;
+    const isHost = myPlayerId === sState.hostId;
 
     return (
       <main className="app game-screen">
         <Table
           myPlayerId={myPlayerId}
           gameState={g}
+          theme={theme}
+          font={font}
+          cardStyle={cardStyle}
+          onThemeChange={setTheme}
+          onFontChange={setFont}
+          onCardStyleChange={setCardStyle}
           totalRounds={sState.totalRounds}
           currentRound={sState.currentRound}
+          decksCount={sState.decksCount}
           roomCode={sState.roomCode}
           noticeMessage={notice}
+          roomPlayers={players}
           isHost={isHost}
           scoreVisible={sState.scoreVisible}
+          soundEnabled={soundEnabled}
           onSetScoreVisibility={handleSetScoreVisibility}
-          roomPlayers={players}
+          onSoundChange={enabled => soundManager.setSoundEnabled(enabled)}
           onDrop={ids => {
             socket?.emit('game:drop', {
               roomCode: sState.roomCode,
@@ -828,8 +848,6 @@ export function App() {
             }, (res: any) => {
               if (res?.error) {
                 setNotice(res.error);
-              } else {
-                // soundManager.playCardDrop(false); // [SOUND_FEATURE_DISABLED]
               }
             });
           }}
@@ -842,10 +860,6 @@ export function App() {
             }, (res: any) => {
               if (res?.error) {
                 setNotice(res.error);
-              } else {
-                // [SOUND_FEATURE_DISABLED]
-                // if (kind === 'draw') soundManager.playCardDraw(false);
-                // else soundManager.playCardPick(false);
               }
             });
           }}
@@ -865,9 +879,9 @@ export function App() {
           <ScoreModal
             players={players}
             completedScores={g.completedRoundScores}
+            totalRounds={sState.totalRounds}
             isHost={isHost}
             scoreVisible={sState.scoreVisible}
-            totalRounds={sState.totalRounds}
             onClose={() => setShowScoreModal(false)}
           />
         )}
@@ -879,7 +893,11 @@ export function App() {
             <button
               className="cta"
               onClick={() => {
-                socket?.emit('game:next-round', { roomCode: sState.roomCode });
+                socket?.emit('game:next-round', {
+                  roomCode: sState.roomCode,
+                  playerId: identity.id,
+                  playerToken: identity.token,
+                });
               }}
             >
               NEXT ROUND ({sState.currentRound + 1}/{sState.totalRounds})
@@ -891,6 +909,10 @@ export function App() {
           <GameOverModal
             players={players}
             completedScores={g.completedRoundScores}
+            finalResult={g.finalResult}
+            totalRounds={sState.totalRounds}
+            isHost={isHost}
+            scoreVisible={sState.scoreVisible}
             onReturnToHome={handleExitGame}
           />
         )}
@@ -939,11 +961,20 @@ export function App() {
           gameState={clientGameStateData}
           totalRounds={engine.totalRounds}
           currentRound={engine.roundNumber}
+          decksCount={engine.decksCount}
           noticeMessage={notice}
+          roomPlayers={players}
           isHost={true}
           scoreVisible={true}
+          theme={theme}
+          font={font}
+          cardStyle={cardStyle}
+          onThemeChange={setTheme}
+          onFontChange={setFont}
+          onCardStyleChange={setCardStyle}
+          soundEnabled={soundEnabled}
           onSetScoreVisibility={() => {}}
-          roomPlayers={players}
+          onSoundChange={enabled => soundManager.setSoundEnabled(enabled)}
           onDrop={handleSystemDrop}
           onAcquire={handleSystemAcquire}
           onLeastCount={handleSystemLeastCount}
@@ -958,9 +989,9 @@ export function App() {
           <ScoreModal
             players={players}
             completedScores={engine.completedRoundScores}
+            totalRounds={engine.totalRounds}
             isHost={true}
             scoreVisible={true}
-            totalRounds={engine.totalRounds}
             onClose={() => setShowScoreModal(false)}
           />
         )}
@@ -985,6 +1016,10 @@ export function App() {
           <GameOverModal
             players={players}
             completedScores={engine.completedRoundScores}
+            finalResult={engine.getFinalResult()}
+            totalRounds={engine.totalRounds}
+            isHost={true}
+            scoreVisible={true}
             onReturnToHome={handleExitGame}
           />
         )}
